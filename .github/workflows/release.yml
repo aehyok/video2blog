@@ -13,40 +13,37 @@ jobs:
         os: [macos-latest, windows-latest]
 
     steps:
-      - uses: actions/checkout@v2
+      - name: Checkout code
+        uses: actions/checkout@v3
       - name: Set up Python
         uses: actions/setup-python@v2
         with:
-          python-version: '3.x' 
+          python-version: '3.11'
       
       - name: Install dependencies
         run: |
-          cd python
           python -m pip install --upgrade pip
-          pip install pyinstaller
+          pip install pyinstaller -r python/RemoveDuplicateImages/requirements.txt
 
       - name: Build Executable(window)
         if: matrix.os == 'windows-latest'
         run: |
           cd python/RemoveDuplicateImages
-          pyinstaller --onefile -y --distpath ../command/win main.py -n RemoveDuplicateImages.exe
+          pyinstaller --onefile -y --distpath ../../command/win main.py -n RemoveDuplicateImages.exe
       
       - name: Build Executable(mac)
         if: matrix.os == 'macos-latest'
         run: |
           cd python/RemoveDuplicateImages
-          pyinstaller --onefile -y --distpath ../command/mac main.py -n RemoveDuplicateImages     
+          pyinstaller --onefile -y --distpath ../../command/mac main.py -n RemoveDuplicateImages
       
-      - name: Checkout code
-        uses: actions/checkout@v3
-
       - name: Setup Node.js
         uses: actions/setup-node@v3
         with:
-          nodegithub-version: 20
+          node-version: 20
 
       - name: Install dependencies
-        run: npm install
+        run: npm ci
 
       - name: Build Electron package
         run: npm run build

@@ -4,6 +4,8 @@
 {
   appId: "aehyok",
   asar: true,
+  // sharp依赖的libvips动态库无法从asar中加载，必须解压出来，否则打包后启动报错
+  asarUnpack: ["**/node_modules/sharp/**", "**/node_modules/@img/**"],
   productName: "Video2Blog",
   copyright: "Copyright © 2024 ${author}",
   directories: {

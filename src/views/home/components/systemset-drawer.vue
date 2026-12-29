@@ -1,112 +1,111 @@
 <template>
-    <n-drawer :show="showActive" :width="502" :placement="'right'" >
-    <n-drawer-content title="系统设置">
-      <p style="color: #bbee53; font-size: 16px;">One-Api平台对接：https://github.com/songquanpeng/one-api</p>
-      <n-table :bordered="false" :single-line="false">
-        <thead>
-        <tr>
-          <th>model</th>
-          <th>baseURL</th>
-          <th>状态</th>
-          <th>操作</th>
-        </tr>
-        </thead>
-        <tbody>
-        <tr v-for="item in state.openApiList ">
-          <td>{{ item.Model }}</td>
-          <td>{{ item.BaseUrl }}</td>
-          <td>
-            <NButton size="tiny" :type="item.IsDefault ==1 ? 'primary': 'warning'">
-              {{ item.IsDefault ==1 ? "启用": "禁用" }}
-            </NButton>
-          </td>
-          <td>
-            <NButton type="tertiary" size="tiny" @click="editOpenApiClick(item)">编辑</NButton>
-            <NButton size="tiny" type="tertiary" @click="changeStatus(item)" >{{item.IsDefault == 1 ? "禁用" : "启用"}}</NButton>
-          </td>
-        </tr>
-        </tbody>
-      </n-table>
-      <div style="display: flex; justify-content: flex-end; margin: 20px;">
-        <NButton style="margin-right: 20px" type="primary" size="tiny" color="#bbee53" @click="addOpenApiClick">新增</NButton>
+  <n-modal
+    :show="showActive"
+    preset="card"
+    :title="showForm ? (dynamicForm.id ? '编辑模型' : '新增模型') : '设置'"
+    style="width: 560px"
+    @update:show="closeClick"
+  >
+    <template v-if="!showForm">
+      <div class="appearance">
+        <span>外观</span>
+        <n-radio-group :value="themeMode" size="small" @update:value="setThemeMode">
+          <n-radio-button value="system">跟随系统</n-radio-button>
+          <n-radio-button value="light">白天</n-radio-button>
+          <n-radio-button value="dark">黑夜</n-radio-button>
+        </n-radio-group>
       </div>
-      <n-form v-if="showForm" ref="formRef" label-placement="top" :model="dynamicForm" :style="{ maxWidth: '440px' }">
-        <n-form-item
-            label="model"
-            path="model"
-            :rule="{
-                required: true,
-                message: '请输入model',
-                trigger: ['input', 'blur'],
-              }"
-        >
-          <n-input v-model:value="dynamicForm.model" placeholder="请输入model" clearable />
-        </n-form-item>
-        <n-form-item
-            label="baseUrl"
-            path="baseUrl"
-            :rule="{
-                required: true,
-                message: '请输入baseUrl',
-                trigger: ['input', 'blur'],
-              }"
-        >
-          <n-input v-model:value="dynamicForm.baseUrl" placeholder="请输入baseUrl" clearable />
-        </n-form-item>
-        <n-form-item
-            label="apiKey"
-            path="apiKey"
-            :rule="{
-                required: true,
-                message: '请输入apiKey',
-                trigger: ['input', 'blur'],
-              }"
-        >
-          <n-input v-model:value="dynamicForm.apiKey" placeholder="请输入apiKey"  clearable />
-        </n-form-item>
-        <n-form-item
-            label="remark"
-            path="remark"
-            :rule="{
-                required: false,
-                message: '请输入remark',
-                trigger: ['input', 'blur'],
-              }"
-        >
-          <n-input v-model:value="dynamicForm.remark" placeholder="请输入remark" clearable />
-        </n-form-item>
-        <n-form-item>
-          <n-space>
-            <n-button attr-type="button" @click="saveOpenApiClick">
-              保存
-            </n-button>
-          </n-space>
-        </n-form-item>
-      </n-form>
-      <p style="color: #bbee53; font-size: 16px;">头条Cookie设置</p>
-      <div style="display: flex; justify-content: center;align-items: center; ">
-        <n-input v-model:value="keyValues.touTiaoValue" placeholder="请输入头条Cookies设置" clearable /><n-button @click="saveKeyValuesClick">保存</n-button>
+      <div class="section-header">
+        <span>AI模型</span>
+        <n-button size="tiny" secondary @click="addOpenApiClick">新增</n-button>
       </div>
-      <template #footer>
-        <n-button @click="closeClick">关闭</n-button>
-      </template>
-    </n-drawer-content>
-  </n-drawer>
+      <div class="group">
+        <div v-for="item in state.openApiList" :key="item.Id" class="row">
+          <span class="dot" :class="{ success: item.IsDefault == 1 }"></span>
+          <div class="row-main">
+            <div>{{ item.Model }}</div>
+            <div class="row-sub">{{ item.BaseUrl }}</div>
+          </div>
+          <span class="row-status">{{ item.IsDefault == 1 ? "使用中" : "未启用" }}</span>
+          <n-button size="tiny" secondary @click="changeStatus(item)">{{ item.IsDefault == 1 ? "禁用" : "启用" }}</n-button>
+          <n-button size="tiny" quaternary @click="editOpenApiClick(item)">编辑</n-button>
+        </div>
+        <div v-if="!state.openApiList.length" class="row row-sub">还没有添加模型</div>
+      </div>
+      <p class="note">
+        生成文章使用本机的Codex，这里的模型只用于“AI改写”中的API Key方式。支持One-Api平台：https://github.com/songquanpeng/one-api
+      </p>
+      <p class="note">Powered by aehyok v{{ packageInfo.version }} Copyright © 2024 - All right reserved.</p>
+    </template>
+    <n-form v-else ref="formRef" label-placement="top" :model="dynamicForm">
+      <n-form-item
+          label="模型"
+          path="model"
+          :rule="{
+              required: true,
+              message: '请输入模型名称',
+              trigger: ['input', 'blur'],
+            }"
+      >
+        <n-input v-model:value="dynamicForm.model" placeholder="例如 gpt-4o" clearable />
+      </n-form-item>
+      <n-form-item
+          label="接口地址"
+          path="baseUrl"
+          :rule="{
+              required: true,
+              message: '请输入接口地址',
+              trigger: ['input', 'blur'],
+            }"
+      >
+        <n-input v-model:value="dynamicForm.baseUrl" placeholder="例如 https://api.example.com/v1" clearable />
+      </n-form-item>
+      <n-form-item
+          label="API Key"
+          path="apiKey"
+          :rule="{
+              required: true,
+              message: '请输入API Key',
+              trigger: ['input', 'blur'],
+            }"
+      >
+        <n-input v-model:value="dynamicForm.apiKey" type="password" show-password-on="click" placeholder="请输入API Key" clearable />
+      </n-form-item>
+      <n-form-item
+          label="备注"
+          path="remark"
+          :rule="{
+              required: false,
+              message: '请输入备注',
+              trigger: ['input', 'blur'],
+            }"
+      >
+        <n-input v-model:value="dynamicForm.remark" placeholder="可选" clearable />
+      </n-form-item>
+    </n-form>
+    <template v-if="showForm" #action>
+      <div class="actions">
+        <n-button @click="showForm = false">取消</n-button>
+        <n-button type="primary" @click="saveOpenApiClick">保存</n-button>
+      </div>
+    </template>
+  </n-modal>
 </template>
 <script lang="ts" setup>
 import { onMounted, reactive, ref, toRaw, watchEffect } from 'vue';
 import { all, run } from "@/sqlite3.ts";
 import { 
   useMessage,
-  NDrawer,
-  NDrawerContent,
+  NModal,
   NForm,
   NFormItem,
-  NSpace,
   NInput,
   NButton,
-  NTable
+  NRadioButton,
+  NRadioGroup
 } from "naive-ui";
+import { setThemeMode, themeMode } from "@/utils/theme";
+import packageInfo from "../../../../package.json";
 
 const emit = defineEmits(["update:showActive"])
 const props = defineProps({
@@ -125,8 +124,7 @@ const showForm = ref(false)
 const formRef = ref();
 
 const state = reactive<any>({
-  openApiList: [],
-  keyValueList: []
+  openApiList: []
 });
 
 const dynamicForm = reactive({
@@ -138,56 +136,22 @@ const dynamicForm = reactive({
   isDefault: 0,
 });
 
-const keyValues = reactive({
-  touTiaoValue: ""
-})
-
 const getOpenApiList = async() =>  {
   const rows = await all(
       "select * from OpenAPI",
       []
   );
-  console.log(rows, "openapi----")
   state.openApiList = rows;
 }
 
-const getKeyValues = async () => {
-  const rows = await all(
-    "select * from KeyValues", []
-  )
-  state.keyValueList = rows;
-
-  if(state.keyValueList.length > 0) {
-    let toutiaoItem = state.keyValueList.find((item: any) => item.Code == 'toutiao');
-    if(toutiaoItem) {
-      keyValues.touTiaoValue = toutiaoItem.Value;
-    }
-  }
-}
-
 /**
- * 修改状态
+ * 修改状态，同时只有一个启用，启用时自动禁用之前的
  */
 const changeStatus = async(item: any) => {
-  console.log("item", item);//0变1，启用
-    if( item.IsDefault === 0 ) {
-      if (state.openApiList.some((openItem: any) => openItem.IsDefault === 1)) {
-        message.warning("请先将当前的启用记录[禁用]");
-        return;
-      }
-    }
-
-    const updateSql = `
-          UPDATE OpenAPI
-          SET IsDefault = $1
-          WHERE Id = $2
-        `;
-    const result = await run(updateSql, [item.IsDefault === 0 ? 1 : 0,item.Id]);
-    if(!result) {
-      console.log(result, "状态变更成功")
-      message.success("状态变更成功")
-      await getOpenApiList();
-    }
+  const enable = item.IsDefault !== 1;
+  await run(`UPDATE OpenAPI SET IsDefault = CASE WHEN Id = $1 THEN $2 ELSE 0 END`, [item.Id, enable ? 1 : 0]);
+  message.success(enable ? `已切换为 ${item.Model}` : "已禁用");
+  await getOpenApiList();
 }
 
 /**
@@ -217,8 +181,8 @@ const saveOpenApiClick = async(e: any) => {
         `;
         const result = await run(updateSql, [dynamicForm.model, dynamicForm.baseUrl, dynamicForm.apiKey, dynamicForm.remark, dynamicForm.id]);
         if(!result) {
-          console.log(result, "修改成功")
           message.success("修改成功")
+          await getOpenApiList();
           setTimeout(() => {
             showForm.value = false;
           }, 500)
@@ -226,12 +190,10 @@ const saveOpenApiClick = async(e: any) => {
       }
       // 新增
       else {
-        const insertSql = `insert into OpenAPI (Id, Model, BaseUrl, ApiKey, Remark, IsDefault)
-                     values ($Id, $Model, $BaseUrl, $ApiKey, $Remark, $IsDefault)`;
+        const insertSql = `insert into OpenAPI (Model, BaseUrl, ApiKey, Remark, IsDefault)
+                     values ($Model, $BaseUrl, $ApiKey, $Remark, $IsDefault)`;
         let data = toRaw(dynamicForm);
-        console.log(data, "data---bew")
         const result =  await run(insertSql, {
-          $Id: 10,
           $Model: data.model,
           $BaseUrl: data.baseUrl,
           $ApiKey: data.apiKey,
@@ -239,8 +201,8 @@ const saveOpenApiClick = async(e: any) => {
           $IsDefault: 0
         } );
         if(!result) {
-          console.log(result, "新增成功")
           message.success("新增成功")
+          await getOpenApiList();
           setTimeout(() => {
             showForm.value = false;
           }, 500)
@@ -262,26 +224,77 @@ const addOpenApiClick = () => {
   dynamicForm.baseUrl = "";
 }
 
-const saveKeyValuesClick = async() => {
-  console.log("save key values")
-  const updateSql = `
-          UPDATE KeyValues
-          SET Value = $1
-          WHERE Code = $2
-        `;
-  const result = await run(updateSql, [keyValues.touTiaoValue, "toutiao"]);
-  if(!result) {
-    console.log(result, "修改今日头条Cookie成功")
-    message.success("修改今日头条Cookie成功")
-  }
-}
-
 watchEffect(async() => {
   if(props.showActive) {
     showForm.value = false;
     await getOpenApiList();
-    await getKeyValues();
     state.showMenu = true;
   }
 });
 </script>
+<style scoped>
+.appearance {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 20px;
+  font-weight: 600;
+}
+
+.section-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 8px;
+  font-weight: 600;
+}
+
+.group {
+  max-height: 320px;
+  overflow: auto;
+  border-radius: 8px;
+  background: var(--group-bg);
+}
+
+.row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 12px;
+}
+
+.row + .row {
+  border-top: 1px solid var(--separator);
+}
+
+.row-main {
+  flex: 1;
+  min-width: 0;
+  margin-left: 2px;
+}
+
+.row-sub {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.row-status {
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.note {
+  margin: 12px 0 0;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+</style>

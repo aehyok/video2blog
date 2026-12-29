@@ -1,6 +1,7 @@
 import whisper
 from whisper.utils import get_writer
 import os
+import sys
 import time
 import torch
 
@@ -11,8 +12,7 @@ def whisper_test(videopath,filename, type):
     ## mac CPU cpu
     ## mac GPU
     model = whisper.load_model("large-v2",device=type)
-    os.path.join(videopath, filename)
-    result = model.transcribe(audio=filename, fp16 =False)
+    result = model.transcribe(audio=os.path.join(videopath, filename), fp16 =False)
 
     word_options = {
     "highlight_words": True,

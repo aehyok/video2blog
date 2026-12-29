@@ -1,34 +1,4 @@
 import fs from "fs-extra";
-import axios from "axios"
-import { load } from 'cheerio';
-export const getHtml = async (url: string, cookie: string) => {
-  const headers = {
-    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7",
-    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/114.0.0.0 Safari/537.36",
-    "Cookie":""
-  }
-  headers.Cookie = cookie;
-
-  console.log(url, "get-response-toutiao")
-  const response = await axios.get(url,{headers});
-  console.log(response, "toutiao-response")
-  let $ = load(response.data);
-  let json = $("#RENDER_DATA").html();
-  let title = $("title").html();
-  console.log(title, "json-title");
-  console.log(json, "json-json");
-  if(json) {
-    return {
-      title: title ?? "",
-      json: decodeURIComponent(json)
-    }
-  }
-  return {
-    title: title?? "", 
-    json: ""
-  };
-}
-
 /**
  * 获取package.json的版本号
  * @returns 
@@ -55,10 +25,27 @@ export const getExecuteFile = (name: string) => {
 }
 
 /**
- * window环境下执行命令行汉子乱码需要授权
- * @returns 
+ * 解码字幕文件。中文字幕除了UTF-8，也常见GBK以及带BOM的UTF-16
  */
-export const getAuthCmd = () => {
-  return process.platform === "win32" ? `chcp 65001 &&` : "";
+export const decodeSubtitle = (data: Buffer) => {
+  if (data[0] === 0xff && data[1] === 0xfe) {
+    return new TextDecoder("utf-16le").decode(data);
+  }
+  if (data[0] === 0xfe && data[1] === 0xff) {
+    return new TextDecoder("utf-16be").decode(data);
+  }
+  try {
+    return new TextDecoder("utf-8", { fatal: true }).decode(data);
+  } catch {
+    return new TextDecoder("gb18030").decode(data);
+  }
 }
 
+/**
+ * 将 00:01:02.345 格式的时间转换为秒（毫秒分隔符兼容 , 和 -）
+ */
+export const timeToSeconds = (time: string) =>
+  time
+    .replace(/[,-]/g, ".")
+    .split(":")
+    .reduce((total, part) => total * 60 + Number(part), 0);

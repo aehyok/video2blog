@@ -1,11 +1,21 @@
 import path from "path";
-import { exec, execSync } from "child_process";
+import { randomUUID } from "crypto";
+import { pathToFileURL } from "url";
+import { inspect } from "util";
 import electronLog  from 'electron-log';
 import fs from "fs-extra";
-import { app, BrowserWindow, ipcMain } from "electron";
+import { app, BrowserWindow, dialog, ipcMain, nativeTheme, shell } from "electron";
 import { format } from "date-fns";
-import { getHtml ,getAuthCmd, getExecuteFile, getExecutePath } from "./utils";
-import { connectDataBase, findRecord, insertRecord, getKeyValue } from "./sqlHelper";
+import { decodeSubtitle, timeToSeconds } from "./utils";
+import {
+  commandPath,
+  describeError,
+  ffmpegPath,
+  removeDuplicateImagesPath,
+  runCommand,
+} from "./command";
+import { cancelCodex, generateByCodex, getCodexStatus, type CodexTaskType } from "./codex";
+import { connectDataBase, deleteRecord, findRecord, findRecordById, insertRecord } from "./sqlHelper";
 import sharp from 'sharp'
 process.env["ELECTRON_DISABLE_SECURITY_WARNINGS"] = "true";
 
@@ -22,12 +32,6 @@ console.log(__dirname, "main.ts");
 console.log(process.platform, "main.ts");
 console.log(process.cwd(), import.meta.env.DEV, "cwd.ts");
 
-// /../command
-let dbPath = path.join(__dirname, "..", "..", "command");
-if (import.meta.env.DEV) {
-  dbPath = path.join(__dirname, "..", "command");
-}
-
 process.env.DIST = path.join(__dirname, "..", "dist");
 process.env.VITE_PUBLIC = app.isPackaged
   ? process.env.DIST
@@ -39,7 +43,7 @@ if (!app.requestSingleInstanceLock()) {
 }
 // 主进程初始化sqlite3数据库存放路径
 ipcMain.handle("local-sqlite3-db", async () => {
-  let sqlite3Path = path.join(dbPath, "database.sqlite3");
+  let sqlite3Path = path.join(commandPath, "database.sqlite3");
   console.log(sqlite3Path, "主进程获取到数据库路径");
   await connectDataBase(sqlite3Path);
   return sqlite3Path;
@@ -47,10 +51,49 @@ ipcMain.handle("local-sqlite3-db", async () => {
 
 let win: BrowserWindow | null;
 
+/**
+ * 外观：system（跟随系统）、light（白天）、dark（黑夜）。
+ * 设置themeSource后，页面中的prefers-color-scheme以及系统标题栏、弹窗会一起变化
+ */
+const themeModes = ["system", "light", "dark"] as const;
+type ThemeMode = (typeof themeModes)[number];
+const themeFile = path.join(app.getPath("userData"), "theme.txt");
+
+const readThemeMode = (): ThemeMode => {
+  try {
+    const mode = fs.readFileSync(themeFile, "utf8").trim() as ThemeMode;
+    return themeModes.includes(mode) ? mode : "dark";
+  } catch {
+    // 还没有设置过
+    return "dark";
+  }
+};
+const getBackgroundColor = () => (nativeTheme.shouldUseDarkColors ? "#1e1e1e" : "#ffffff");
+
+// 在创建窗口之前设置，避免启动时闪烁
+nativeTheme.themeSource = readThemeMode();
+nativeTheme.on("updated", () => win?.setBackgroundColor(getBackgroundColor()));
+
+ipcMain.handle("get-theme", () => nativeTheme.themeSource);
+ipcMain.handle("set-theme", async (_event, mode: ThemeMode) => {
+  if (themeModes.includes(mode)) {
+    nativeTheme.themeSource = mode;
+    await fs.writeFile(themeFile, mode);
+  }
+});
+
 function createWindow() {
   win = new BrowserWindow({
+    width: 1440,
+    height: 900,
     minWidth: 1280,
     minHeight: 768,
+    backgroundColor: getBackgroundColor(),
+    // macOS下标题栏和页面顶部的工具栏合为一条，其他系统保留自带的标题栏
+    ...(process.platform === "darwin" && {
+      titleBarStyle: "hiddenInset" as const,
+      trafficLightPosition: { x: 19, y: 19 },
+    }),
     icon: path.join(process.env.VITE_PUBLIC, "logo.svg"),
     webPreferences: {
       preload: path.join(__dirname, ".", "preload.js"),
@@ -67,6 +110,21 @@ function createWindow() {
   //   win?.webContents.send("main-process-message", new Date().toLocaleString());
   // });
 
+  // 页面中有未保存的内容时，关闭窗口前进行确认
+  win.webContents.on("will-prevent-unload", (event) => {
+    const choice = dialog.showMessageBoxSync(win!, {
+      type: "warning",
+      message: "有未保存的内容，确定要离开吗？",
+      detail: "离开后未保存的修改将会丢失。",
+      buttons: ["继续编辑", "不保存并离开"],
+      defaultId: 0,
+      cancelId: 0,
+    });
+    if (choice === 1) {
+      event.preventDefault();
+    }
+  });
+
   if (process.env.VITE_DEV_SERVER_URL) {
     win.loadURL(process.env.VITE_DEV_SERVER_URL);
     // win.webContents.openDevTools();
@@ -75,55 +133,32 @@ function createWindow() {
     win.loadFile(path.join(process.env.DIST, "index.html"));
   }
 
+  // 将主进程日志转发到渲染进程。对象先转为字符串，否则遇到无法克隆的对象（函数、循环引用的响应等）send会抛异常
+  const forwardLog = (args: any[]) => {
+    if (!win || win.isDestroyed()) return;
+    win.webContents.send(
+      "main-process-log",
+      args.map((arg) => (typeof arg === "string" ? arg : inspect(arg)))
+    );
+  };
+
   // 重写console.log方法
   const originalConsoleLog = console.log;
   console.log = (...args) => {
     originalConsoleLog(...args);
-    win?.webContents.send('main-process-log', args);
+    forwardLog(args);
   };
 
   // 重写electron-log的日志方法
   ['error', 'warn', 'info', 'verbose', 'debug', 'silly'].forEach(level => {
-    let originalLog: any;
-    let consoleLog: any = electronLog;
-    originalLog = consoleLog[level];
+    const consoleLog: any = electronLog;
+    const originalLog = consoleLog[level];
     consoleLog[level] = (...args: any[]) => {
       originalLog(...args);
-      win?.webContents.send('main-process-log', [level, ...args]);
+      forwardLog([level, ...args]);
     };
   });
 }
-
-let templateFilePath = path.join(process.cwd(), "resources", "command");
-
-if (!import.meta.env.PROD) {
-  templateFilePath = path.join(process.cwd(), "command");
-}
-console.log(templateFilePath, "templateFilePath");
-
-const ytDlp = path.join(
-    templateFilePath,
-    getExecutePath(),
-    getExecuteFile("yt-dlp")
-);
-
-const ytDlpPath = `${getAuthCmd()} "${ytDlp}"`;
-
-const ffmpeg = path.join(
-    templateFilePath,
-    getExecutePath(),
-    getExecuteFile("ffmpeg")
-);
-
-const ffmpegPath = `${getAuthCmd()} "${ffmpeg}"`;
-
-const removeDuplicateImages = path.join(
-    templateFilePath,
-    getExecutePath(),
-    getExecuteFile("RemoveDuplicateImages")
-);
-
-const removeDuplicateImagesPath = `${getAuthCmd()} "${removeDuplicateImages}"`;
 
 app.on("window-all-closed", () => {
   app.quit();
@@ -132,401 +167,314 @@ app.on("window-all-closed", () => {
 
 app.whenReady().then(createWindow);
 
-ipcMain.on("call-yt-dlp-video", async(event,videoUrl: string) => {
-  let record: any = await findRecord(videoUrl);
-  console.log(record, "record-------------------")
-  let locationPath = path.join(
-    templateFilePath,
-    record.FolderDate
-  );
+ipcMain.handle("codex-status", () => getCodexStatus());
 
-  const cmd = `${ytDlpPath} -P "${locationPath}" ${videoUrl} -o "%(id)s.%(ext)s" `
-  execSync(cmd);
-
-  event.reply("reply-download-video");
+/**
+ * 通过本机的codex将字幕转换为文章，或者改写选中的内容
+ */
+ipcMain.handle("codex-generate", async (_event, type: CodexTaskType, prompt: string, content: string) => {
+  try {
+    const text = await generateByCodex(type, prompt, content);
+    return text === null ? { cancelled: true } : { text };
+  } catch (error) {
+    console.error("Codex生成失败", error);
+    return { error: describeError(error) };
+  }
 });
 
-// 主进程定义方法
-ipcMain.on("call-yt-dlp", async (event, videoUrl, isDownloadVideo) => {
-  console.log("主进程接收到子进程的数据", videoUrl, isDownloadVideo);
-  let vueVideoUrl = videoUrl;
-  let info = "";
-  // ffmpeg -version
-  console.log(process.cwd(), "process.cwd");
+ipcMain.on("codex-cancel", cancelCodex);
+app.on("before-quit", cancelCodex);
 
-  let record: any = await findRecord(vueVideoUrl);
-  // 通过url判断该记录是否存在
-  if (record) {
-    const packageString = getFolderDateJson(record.FolderDate);
-    event.reply("call-render-output", true, packageString);
-  } else {
-    const matchStrings = ["youtu.be", "twitter.com", "x.com", "youtube.com", "bilibili.com", "toutiao.com"]; // 添加你需要匹配的字符串到这个数组中
+const videoExtensions = [".mp4", ".webm", ".mov", ".mkv"];
+const subtitleExtensions = [".srt", ".vtt", ".txt"];
 
-    let isMatched = matchStrings.some(function (matchString) {
-      return videoUrl.includes(matchString);
-    });
+const showOpenDialog = async (name: string, extensions: string[]) => {
+  const options: Electron.OpenDialogOptions = {
+    properties: ["openFile"],
+    filters: [{ name, extensions: extensions.map((extension) => extension.slice(1)) }],
+  };
+  const { filePaths } = win
+    ? await dialog.showOpenDialog(win, options)
+    : await dialog.showOpenDialog(options);
+  return filePaths[0] ?? "";
+};
 
-    let toutiaoTitle = "";
-    // 头条专属
-    if(videoUrl.indexOf("toutiao.com") > 0) {
+/**
+ * 选择本地视频，同时查找同目录下同名的字幕文件（例如 a.mp4 对应 a.srt、a.zh.srt）
+ */
+ipcMain.handle("select-video", async () => {
+  const videoPath = await showOpenDialog("视频文件", videoExtensions);
+  if (!videoPath) {
+    return null;
+  }
+  const { dir, name } = path.parse(videoPath);
+  const subtitleFile = await findFile(
+    dir,
+    (file) =>
+      file.startsWith(`${name}.`) &&
+      [".srt", ".vtt"].includes(path.extname(file).toLowerCase())
+  );
+  return { videoPath, title: name, subtitlePath: subtitleFile ? path.join(dir, subtitleFile) : "" };
+});
 
-      let cookie: any = await getKeyValue("toutiao");
-      if(!cookie || !cookie.Value) {
-        event.reply("reply-toutiao-output", "请点击左下角设置今日头条的cookie");
-        return;
-      }
-      let obj = await getHtml(videoUrl, cookie.Value);
-      if(!obj.json) {
-        event.reply("reply-toutiao-output", "今日头条的cookie失效或过期，请点击左下角重新设置");
-        return;
-      }
-      let json = JSON.parse(obj.json);
-      toutiaoTitle = obj.title;
-      console.log(json.data.initialVideo.videoPlayInfo.video_list, "----------------json")
-      let listLength = json.data.initialVideo.videoPlayInfo.video_list.length;
-      console.log(listLength, "list-Length-------------")
-      if(listLength > 0) {
-        let backupUrl = json.data.initialVideo.videoPlayInfo.video_list[listLength-1].backup_url;
-        console.log(backupUrl.split("?a=24"), "backup_url");
-        videoUrl = backupUrl.split("?a=24")[0]
-        console.log(videoUrl, "====videoUrl====")
-        isMatched = true
-      }
-    }
+ipcMain.handle("select-subtitle", () => showOpenDialog("字幕文件", subtitleExtensions));
 
-    if (!isMatched) {
-      // false则不支持该视频链接的转换
-      event.reply("reply-output", false, "");
-      return;
-    }
-
-    const createInfo = createMetadata(videoUrl);
-
-    let locationPath = path.join(
-      templateFilePath,
-      createInfo.folderDate
-    );
-
-    // 一个字幕一个字幕的进行判断下载
-    let cmd = isDownloadVideo
-      ? `${ytDlpPath} -P "${locationPath}" ${videoUrl} -o "%(id)s.%(ext)s" --write-subs --sub-lang "zh.*,en.*,danmaku.xml"`
-      : `${ytDlpPath} --dump-json -P "${locationPath}" ${videoUrl} -o "%(id)s.%(ext)s" --skip-download --write-subs --sub-lang "zh.*,en.*,danmaku.xml"`;
-
-    process.env.NODE_STDOUT_ENCODING = "utf-8";
-    console.log(cmd, "download");
-    exec(cmd, { encoding: "utf8" }, async (error, stdout, stderr) => {
-      if (error) {
-        console.error(`执行出错: ${stderr}`)
-        console.error(`执行出错: ${error}`);
-        return;
-      }
-      info = stdout;
-      console.log(`输出: ${info}`);
-
-      let sourceSubtitles = "";
-      let hasVtt = false;
-      let vttFileName: string | undefined = "";
-      try {
-        vttFileName = findJsonFilesInDirectorySync(locationPath, "zh");
-        if(!vttFileName) {
-          vttFileName = findJsonFilesInDirectorySync(locationPath, "en");
-        }
-
-        console.log(vttFileName, "vttFileName");
-        const vttPath = path.join(locationPath, vttFileName);
-        hasVtt = true;
-        sourceSubtitles = fs.readFileSync(vttPath).toString();
-      }
-      catch (e) {
-        hasVtt = false
-        sourceSubtitles= "此视频无字幕文件。\n\n 可通过访问: \n\n https://tongyi.aliyun.com/efficiency/home \n\n 中的《上传音视频》功能, 上传视频文件, 生成字幕文件。"
-      }
-      const dateTime = format(new Date(), "yyyy-MM-dd HH:mm:ss");
-
-
-      console.log('toutiao-change title----start',videoUrl)
-      // 重新设置头条title
-      if(videoUrl.indexOf("toutiao") > 0) {
-        createInfo.title = toutiaoTitle;
-        console.log('toutiao-change title')
-      }
-
-      record = {
-        $Id: createInfo.id,
-        $Title: createInfo.title,
-        $Path: vueVideoUrl,
-        $SourceSubtitles: sourceSubtitles,
-        $TargetSubtitles: "",
-        $CreateTime: dateTime,
-        $LocationVideoPath: "",
-        $FolderDate: createInfo.folderDate,
-        $Env: import.meta.env.MODE,
-        $HasVtt: hasVtt,
-        $HasVideo: isDownloadVideo,
-        $CoverImage: createInfo.coverImage
-      };
-
-      console.log(record, "insert-record");
-      await insertRecord(record);
-      console.log("视频下载完毕");
-      event.reply("reply-output", true, sourceSubtitles);
-    });
+/**
+ * 选择字幕文件并读取内容，取消选择时返回null
+ */
+ipcMain.handle("read-subtitle", async () => {
+  const subtitlePath = await showOpenDialog("字幕文件", subtitleExtensions);
+  if (!subtitlePath) {
+    return null;
+  }
+  try {
+    return { text: decodeSubtitle(await fs.readFile(subtitlePath)) };
+  } catch (error) {
+    return { error: `读取字幕失败：${describeError(error)}` };
   }
 });
 
 /**
- * 通过folderDate和id来获取视频路径
+ * 导入本地视频，返回记录的id；该文件已经导入过时直接返回已有的记录
  */
-ipcMain.on("call-videoPath", async (event, folderDate) => {
-  let type = ".mp4";
-  let videoPath = getFolderDatePath(folderDate, type);
-  if(!videoPath) {
-    type = ".webm";
-    videoPath = getFolderDatePath(folderDate, type);
-  }
-  console.log(videoPath, "-----videoPath-----")
-  if(videoPath) {
-    event.reply("reply-videoPath", type);
-  } else {
-    event.reply("reply-videoPath", "");
-  }
-});
-
-// 获取时间区间的视频帧图片列表（先生成再说）
-ipcMain.on(
-  "call-image-ffmpeg",
-  async (event, folderDate, everyStartTime, everyEndTime, multiple) => {
-    let videoPath = getFolderDatePath(folderDate, ".webm");
-    console.log(videoPath, "videoPath-webm");
-    videoPath =
-      videoPath === "" ? getFolderDatePath(folderDate, ".mp4") : videoPath;
-    console.log(videoPath, "videoPath-mp4");
-
-    const startTimeName = everyStartTime.replace(/[.:,-]/g, "");
-    console.log(startTimeName, "startTimeName")
-    const imagePath = path.join(
-      templateFilePath,
-      folderDate,
-      startTimeName
-    );
-
-    console.log("imagePath", imagePath);
-
-    if (!fs.existsSync(imagePath)) {
-      fs.mkdirSync(imagePath);
-
-      const imageUrl = path.join(imagePath, "%03d.png");
-      everyStartTime = everyStartTime.replace(/[,-]/g, ".");
-      everyEndTime = everyEndTime.replace(/[,-]/g, ".");
-      const cmd = `${ffmpegPath} -i "${videoPath}" -ss ${everyStartTime} -to ${everyEndTime} -vf "fps=3/1" ${imageUrl}`;
-      console.log(cmd, "cmd");
-      execSync(cmd);
-
-      // 首次默认去重复
-      removeSimilarImages(imagePath, 10);
+ipcMain.handle(
+  "import-video",
+  async (_event, videoPath: string, subtitlePath: string, title: string) => {
+    try {
+      const record: any = await findRecord(videoPath);
+      if (record) {
+        return { id: record.Id, existed: true };
+      }
+      return { id: await importVideo(videoPath, subtitlePath, title), existed: false };
+    } catch (error) {
+      console.error("导入失败", error);
+      return { error: `导入失败：${describeError(error)}` };
     }
-
-    // 生成完图片再对图片进行去重复
-
-    if(multiple > 0)
-    {
-      removeSimilarImages(imagePath, multiple);
-    } 
-    reloadImages(event, imagePath);
   }
 );
 
+/**
+ * 将视频复制到command目录，并连同字幕写入数据库
+ * @returns 记录的id
+ */
+const importVideo = async (videoPath: string, subtitlePath: string, title: string) => {
+  const extension = path.extname(videoPath).toLowerCase();
+  if (!videoExtensions.includes(extension)) {
+    throw new Error(`不支持的视频格式：${extension}`);
+  }
+  const sourceSubtitles = subtitlePath
+    ? decodeSubtitle(await fs.readFile(subtitlePath))
+    : "";
 
-ipcMain.on("call-get-duration", (event, folderDate) => {
-  const jsonPath: any = getFolderDatePath(folderDate, ".json");
-  console.log(jsonPath, "----jsonPath----")
-  const packageJson = fs.readJsonSync(jsonPath);
-  console.log(packageJson.duration, "----packageJson----")
-  event.reply("reply-duration", packageJson.duration);
-}) 
+  const id = randomUUID();
+  const now = new Date();
+  const folderDate = format(now, "yyyy-MM-dd-HH-mm-ss");
+  const locationPath = path.join(commandPath, folderDate);
+  // 目录已存在时会抛出异常，不会影响其他视频
+  await fs.mkdir(locationPath);
+  try {
+    // 同一个磁盘分区支持时使用写时复制，不会额外占用空间
+    await fs.copyFile(
+      videoPath,
+      path.join(locationPath, `${id}${extension}`),
+      fs.constants.COPYFILE_FICLONE
+    );
+    await insertRecord({
+      $Id: id,
+      $Title: title.trim() || path.parse(videoPath).name,
+      $Path: videoPath,
+      $SourceSubtitles: sourceSubtitles,
+      $TargetSubtitles: "",
+      $CreateTime: format(now, "yyyy-MM-dd HH:mm:ss"),
+      $LocationVideoPath: "",
+      $FolderDate: folderDate,
+      $Env: import.meta.env.MODE,
+      $HasVtt: !!subtitlePath,
+      $HasVideo: true,
+      $CoverImage: "",
+    });
+  } catch (error) {
+    await fs.remove(locationPath);
+    throw error;
+  }
+  return id;
+};
 
-ipcMain.on("call-execute-path", (event)=> {
-  event.reply("reply-execute-path", process.cwd());
-})
+/**
+ * 删除视频：视频副本和截图所在的目录移到废纸篓，再删除数据库记录。导入时的原视频不受影响
+ */
+ipcMain.handle("delete-video", async (_event, id: string) => {
+  try {
+    const record: any = await findRecordById(id);
+    // 只处理按时间命名的目录，避免数据异常时误删command下的其他内容
+    if (/^\d{4}(-\d{2}){5}$/.test(record?.FolderDate ?? "")) {
+      const locationPath = path.join(commandPath, record.FolderDate);
+      if (await fs.pathExists(locationPath)) {
+        await shell.trashItem(locationPath);
+      }
+    }
+    await deleteRecord(id);
+    return {};
+  } catch (error) {
+    console.error("删除失败", error);
+    return { error: `删除失败：${describeError(error)}` };
+  }
+});
+
+/**
+ * 通过folderDate来获取视频的file://地址，不存在则返回空字符串
+ */
+ipcMain.on("call-videoPath", async (event, folderDate: string) => {
+  const videoPath = await getVideoPath(folderDate);
+  event.reply("reply-videoPath", folderDate, videoPath ? pathToFileURL(videoPath).href : "");
+});
+
+// 获取时间区间的视频帧图片列表（首次会先生成）
+ipcMain.on(
+  "call-image-ffmpeg",
+  async (event, folderDate: string, everyStartTime: string, everyEndTime: string, multiple: number) => {
+    const imagePath = getImagePath(folderDate, everyStartTime);
+    try {
+      const images = await runExclusive(imagePath, async () => {
+        const isFirst = !(await fs.pathExists(imagePath));
+        if (isFirst) {
+          await extractFrames(folderDate, imagePath, everyStartTime, everyEndTime);
+        }
+        // 首次默认去重复，之后按照指定的倍数去重复
+        const threshold = Math.max(multiple, isFirst ? 10 : 0);
+        if (threshold > 0) {
+          try {
+            await runCommand(removeDuplicateImagesPath, [imagePath, String(threshold)]);
+          } catch (error) {
+            // 去重失败不影响图片的展示
+            console.error("图片去重失败", error);
+            event.reply("reply-error", `图片去重失败：${describeError(error)}`);
+          }
+        }
+        return await listImages(imagePath);
+      });
+      event.reply("reply-image-list", folderDate, everyStartTime, images);
+    } catch (error) {
+      console.error("获取图片失败", error);
+      event.reply("reply-error", `获取图片失败：${describeError(error)}`);
+    }
+  }
+);
 
 /**
  * 图片压缩
  */
-ipcMain.on("call-image-compress", (event, folderDate, everyStartTime, list) => {
-  console.log("call-image-compress", list)
-  const startTimeName = everyStartTime.replace(/[.:,-]/g, "");
-  const locationPath = path.join(templateFilePath, folderDate, startTimeName);
-  list.forEach(async(item: any, index: number) => {
-    console.log(item, "fileName")
-    let fileName = item.split('.')[0];
-    let fileType = item.split('.')[1];
-    let fullFileName = `${fileName}-bak.${fileType}`;
-
-    let sourceImagePath = path.join(locationPath, item);
-    let targetImagePath = path.join(locationPath, fullFileName);
-    await sharp(sourceImagePath).png({ quality: 75 }).toFile(targetImagePath)
-    await fs.remove(sourceImagePath);
-    if(list.length == index +1) {
-      console.log("list-end")
-      event.reply("reply-image-compress");
-    }
-    console.log('list-index')
-  })
-})
-/**
- * 重新读取图片
- * @param event 
- * @param imagePath 
- */
-const reloadImages = (event: any,imagePath: string) => {
-  fs.readdir(imagePath, (err, files) => {
-    if (err) throw err;
-    files.forEach((file) => {
-      fs.stat(path.join(imagePath, file), (err, stats) => {
-        if (err) {
-          console.error(err);
-          return;
-        }
-        console.log(`File size: ${stats.size} bytes`);
-        console.log(`Created at: ${stats.birthtime}`);
-        console.log(`Last modified at: ${stats.mtime}`);
-
-        fs.readFile(path.join(imagePath, file), (err, data) => {
-          if (err) throw err;
-          const base64Image = Buffer.from(data).toString("base64");
-          console.log(file, "read-file");
-          event.sender.send("call-image-ffmpeg-render", {
-            size: stats.size,
-            file,
-            data: base64Image,
-          });
-        });
-      });
-    });
-  });
-}
-
-/**
- * 移除相似图片
- * @param imagePath 
- * @param multiple 
- */
-const removeSimilarImages = (imagePath: string, multiple: number) => {
-  const cvString = `${removeDuplicateImagesPath} "${imagePath}"  ${multiple}`;
-  execSync(cvString);
-}
-
-
-/**
- * 在指定目录下查找元数据json文件
- * @param directoryPath
- * @param type
- * @returns
- */
-const findJsonFilesInDirectorySync = (
-  directoryPath: string,
-  type: string = ".json"
-) => {
+ipcMain.on("call-image-compress", async (event, folderDate: string, everyStartTime: string, list: string[]) => {
+  const imagePath = getImagePath(folderDate, everyStartTime);
   try {
-    const files = fs.readdirSync(directoryPath);
-    console.log(files, "files", "type", type);
+    await runExclusive(imagePath, () =>
+      Promise.all(
+        list.map(async (item) => {
+          const { name, ext } = path.parse(item);
+          const sourceImagePath = path.join(imagePath, item);
+          await sharp(sourceImagePath)
+            .png({ quality: 75 })
+            .toFile(path.join(imagePath, `${name}-bak${ext}`));
+          await fs.remove(sourceImagePath);
+        })
+      )
+    );
+    event.reply("reply-image-compress");
+  } catch (error) {
+    console.error("图片压缩失败", error);
+    event.reply("reply-error", `图片压缩失败：${describeError(error)}`);
+  }
+});
 
-    let jsonFile: string | undefined  =""
-    if([".webm", ".mp4", ".json"].includes(type)) {
-      jsonFile = files.find((file) => path.extname(file) === type);
-    }
-    else {
-      // 匹配符合模式的字符串
-      let pattern = new RegExp(type + '.*\\.vtt');
-      // 循环检查每个字符串是否匹配模式
-      for (let i = 0; i < files.length; i++) {
-        if (pattern.test(files[i])) {
-          jsonFile = files[i];
-          break; // 找到第一个匹配后退出循环
-        }
-      }
-    }
+const tasks = new Map<string, Promise<unknown>>();
 
-    console.log(jsonFile, "jsonFile--------");
-    return jsonFile ?? "";
-  } catch (err) {
-    console.error("Error:", err);
+/**
+ * 命令改为异步后，同一个目录的操作需要排队，避免同时读写
+ */
+const runExclusive = <T>(key: string, task: () => Promise<T>): Promise<T> => {
+  const current = (tasks.get(key) ?? Promise.resolve()).then(task);
+  const settled = current.then(() => {}, () => {}).then(() => {
+    if (tasks.get(key) === settled) {
+      tasks.delete(key);
+    }
+  });
+  tasks.set(key, settled);
+  return current;
+};
+
+/**
+ * 截取时间区间内的视频帧。先写入临时目录，成功后再改名，避免失败后留下不完整的目录
+ */
+const extractFrames = async (
+  folderDate: string,
+  imagePath: string,
+  startTime: string,
+  endTime: string
+) => {
+  const videoPath = await getVideoPath(folderDate);
+  if (!videoPath) {
+    throw new Error("本地没有找到该视频文件");
+  }
+  const start = timeToSeconds(startTime);
+  const duration = timeToSeconds(endTime) - start;
+  if (!(duration > 0)) {
+    throw new Error(`时间区间不正确：${startTime} - ${endTime}`);
+  }
+
+  const tempPath = `${imagePath}.tmp`;
+  await fs.emptyDir(tempPath);
+  try {
+    // -ss放在-i之前，直接定位到开始时间，不需要从头解码
+    await runCommand(ffmpegPath, [
+      "-nostdin",
+      "-loglevel", "error",
+      "-ss", String(start),
+      "-i", videoPath,
+      "-t", duration.toFixed(3),
+      "-vf", "fps=3/1",
+      path.join(tempPath, "%03d.png"),
+    ]);
+    await fs.move(tempPath, imagePath);
+  } catch (error) {
+    await fs.remove(tempPath);
+    throw error;
+  }
+};
+
+/**
+ * 读取图片列表，只返回地址，由渲染进程按需加载
+ */
+const listImages = async (imagePath: string) => {
+  const files = (await fs.readdir(imagePath)).filter((file) => path.extname(file) === ".png");
+  const images = await Promise.all(
+    files.map(async (file) => {
+      const filePath = path.join(imagePath, file);
+      const { size } = await fs.stat(filePath);
+      return { file, size, path: filePath, url: pathToFileURL(filePath).href };
+    })
+  );
+  return images.sort((a, b) => parseInt(a.file, 10) - parseInt(b.file, 10));
+};
+
+const getImagePath = (folderDate: string, startTime: string) =>
+  path.join(commandPath, folderDate, startTime.replace(/[.:,-]/g, ""));
+
+
+/**
+ * 在指定目录下查找第一个符合条件的文件，目录或者文件不存在时返回空字符串
+ */
+const findFile = async (directoryPath: string, match: (file: string) => boolean) => {
+  if (!(await fs.pathExists(directoryPath))) {
     return "";
   }
+  return (await fs.readdir(directoryPath)).find(match) ?? "";
 };
 
 /**
- * 根据视频url创建本地文件夹和生成元数据json文件
- * @param url
- * @returns
+ * 根据folderDate来获取本地视频的路径
  */
-const createMetadata = (url: string) => {
-  const folderDate = format(new Date(), "yyyy-MM-dd-HH-mm-ss");
-  console.log(folderDate, "date-folderDate");
-
-  const locationPath = path.join(templateFilePath, folderDate);
-  let cmd = "";
-  cmd = ` ${ytDlpPath} ${url}  -P "${locationPath}" --write-info-json --skip-download  -o "%(id)s.%(ext)s"`;
-
-  console.log(cmd, "cmd-123");
-  try
-  {
-    execSync(cmd);
-  }
-  catch (e) {
-    console.log("执行cmd-123失败", e);
-  }
-  console.log("cmd-123执行完毕");
-  const jsonFile: string | undefined =
-    findJsonFilesInDirectorySync(locationPath);
-
-  const jsonPath = path.join(locationPath, jsonFile);
-  const packageJson = fs.readJsonSync(jsonPath);
-  const title = packageJson.title;
-  const coverImage = packageJson.thumbnail;
-  console.log(title, "title");
-  console.log("JSON files found:", jsonFile);
-  console.log(cmd, "cmd-metadata");
-
-  return {
-    folderDate,
-    title: title,
-    id: jsonFile.split(".")[0],
-    coverImage: coverImage
-  };
-};
-
-/**
- * 根据folderDate来获取文件夹中的字幕
- */
-const getFolderDateJson = (folderDate: string) => {
-  const locationPath = path.join(templateFilePath, folderDate);
-
-  let vttFileName = findJsonFilesInDirectorySync(locationPath, "zh");
-  if(!vttFileName) {
-    vttFileName = findJsonFilesInDirectorySync(locationPath, "en");
-  }
-  const vttPath = path.join(locationPath, vttFileName);
-  if(vttPath) {
-    console.log(vttPath, "vttPath=========");
-    const str = fs.readFileSync(vttPath).toString();
-    return str;
-  } 
-  return ""
-};
-
-/**
- * 根据folderDate来获取文件夹中的json字幕
- */
-const getFolderDatePath = (folderDate: string, prefix: string = ".vtt") => {
-  const locationPath = path.join(templateFilePath, folderDate);
-
-  let fileName = findJsonFilesInDirectorySync(locationPath, prefix);
-  console.log(fileName, "fileName=========");
-  if (fileName) {
-    const url = path.join(locationPath, fileName);
-    console.log(url, "url=========");
-    return url;
-  }
-  return "";
+const getVideoPath = async (folderDate: string) => {
+  const locationPath = path.join(commandPath, folderDate);
+  const fileName = await findFile(locationPath, (file) => videoExtensions.includes(path.extname(file)));
+  return fileName ? path.join(locationPath, fileName) : "";
 };

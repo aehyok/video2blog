@@ -1,49 +1,65 @@
 <template>
     <n-modal
-      style="width: 1000px;"
+      style="width: 960px;"
       :show = "showAIModal" 
       preset="dialog"
       :show-icon="false"
-      @close="cancelPromptCallback"
-      :title="'prompt设置'"
+      :closable="!rewriting"
+      :close-on-esc="!rewriting"
+      @close="closeClick"
+      @esc="closeClick"
+      title="AI改写"
       :mask-closable="false"
-      positive-text="确定"
-      negative-text="关闭"
-      @positive-click="submitPromptCallback"
-      @negative-click="cancelPromptCallback"
     >
-      <n-spin :show="showReWrite" :description="loadingText">
-        <div style="display: flex; flex-direction: row;">
-          <div style="width: 49%;padding: 10px;">提示词<n-input v-model:value="formPrompt" type="textarea"  rows="10"/>
-            </div>
-          <div style="width: 49%;padding: 10px;">选中要重写的内容<n-input v-model:value="props.selectInput" type="textarea"  rows="10"/></div>
+      <div class="engine">
+        <n-radio-group v-model:value="engine" size="small" :disabled="rewriting">
+          <n-radio-button value="codex">Codex订阅</n-radio-button>
+          <n-radio-button value="api">API Key</n-radio-button>
+        </n-radio-group>
+        <span v-if="engine === 'codex'" class="status">
+          <span class="dot" :class="codexStatus.ready ? 'success' : 'warning'"></span>Codex状态：{{ codexStatus.text }}
+        </span>
+        <span v-else class="status">使用右上角设置中启用的AI模型</span>
+      </div>
+      <n-spin :show="rewriting">
+        <template #description>正在重写，已用时 {{ seconds }} 秒</template>
+        <div class="field-label">提示词</div>
+        <n-input v-model:value="formPrompt" type="textarea" rows="5" :resizable="false"/>
+        <!-- 原文和结果并排显示，方便对照 -->
+        <div class="compare">
+          <div>
+            <div class="field-label">原文</div>
+            <n-input v-model:value="selectContent" type="textarea" rows="14" :resizable="false"/>
+          </div>
+          <div>
+            <div class="field-label">重写后</div>
+            <n-input v-model:value="reWriteContent" type="textarea" rows="14" :resizable="false" placeholder="点击“重写”后在这里显示，可以手动修改"/>
+          </div>
         </div>
-        <div>重写后的内容<n-input v-model:value="reWriteContent" type="textarea"  rows="10" placeholder="请点击重写，进行内容重写"/></div>
       </n-spin>
       <template #action>
-        <div style="display: flex; justify-content: space-between;width: 100%; ">
-          <div style="display: flex; gap: 10px;">
-            <n-button @click="savePromptCallback()" type="primary">保存prompt</n-button>
-            <n-button @click="rewriteClick()" type="warning">重写</n-button>
-          </div>
-          <div></div>
-          <div style="display: flex; gap: 10px;">
-            <n-button @click="cancelPromptCallback()" type="info">取消</n-button>
-            <n-button @click="replacePromptCallback()" type="primary">替换选中的内容</n-button>
+        <div class="actions">
+          <n-button quaternary :disabled="rewriting" @click="savePromptCallback()">保存提示词</n-button>
+          <div class="actions-right">
+            <n-button :disabled="rewriting" @click="closeClick()">取消</n-button>
+            <n-button v-if="rewriting" type="error" @click="stopClick()">停止</n-button>
+            <!-- 有结果之后，主要操作由重写变为替换 -->
+            <n-button v-else :type="hasResult ? 'default' : 'primary'" :disabled="engine === 'codex' && !codexStatus.ready" @click="rewriteClick()">重写</n-button>
+            <n-button :type="hasResult ? 'primary' : 'default'" :disabled="rewriting || !hasResult" @click="replacePromptCallback()">替换选中的内容</n-button>
           </div>
         </div>
       </template>
-    
     </n-modal>
   
 </template>
 <script setup lang="ts">
   import { run, get } from '../../../sqlite3';
-  import { useMessage, NInput, NModal, NButton, NSpin } from 'naive-ui';
-  import { reactive, ref, watchEffect } from 'vue';
+  import { useCodex, useSeconds } from '@/utils/codex';
+  import { useStorage } from '@vueuse/core';
+  import { useMessage, NInput, NModal, NButton, NRadioButton, NRadioGroup, NSpin } from 'naive-ui';
+  import { computed, onBeforeUnmount, ref, watch } from 'vue';
   import OpenAI from 'openai';
 
-  // 使用了one-api 统一接口设置
   const props = defineProps({
     showAIModal: Boolean,
     videoKey: String,
@@ -55,15 +71,16 @@
   const emit = defineEmits(["update:showAIModal"]);
   
   const formPrompt = ref<string>("")
+  const selectContent = ref<string>("")
   const reWriteContent = ref<string>("")
-  const showReWrite = ref<boolean>(false)
-  const loadingText = ref<string>("正在重写请稍后......")
+  const hasResult = computed(() => !!reWriteContent.value.trim())
+  const rewriting = ref<boolean>(false)
+  // 改写方式，记住上一次的选择
+  const engine = useStorage<"codex" | "api">("rewrite-engine", "codex")
   const message = useMessage()
-  const state = reactive({
-    model: "",
-    baseUrl: "",
-    apiKey: ""
-  })
+  const { codexStatus, checkCodex, generateByCodex, cancelCodex } = useCodex()
+  const { seconds, startSeconds, stopSeconds } = useSeconds()
+  let abortController: AbortController | undefined
 
   const savePromptCallback = async() => {
     const updateSql = `
@@ -71,85 +88,156 @@
         SET Prompt = $1
         WHERE Code = $2
       `;
-      const result = await run(updateSql, [formPrompt.value, props.selectCode]);
-      if(!result) {
-      console.log(result, "prompt保存成功")
-      message.success("保存成功")
-      }
+    await run(updateSql, [formPrompt.value, props.selectCode]);
+    message.success("保存成功")
   }
 
-  const getApiModel = async() => {
+  /**
+   * 使用设置中启用的AI模型进行改写，one-api 统一接口
+   * @returns 改写后的内容，被停止时返回null
+   */
+  const rewriteByApi = async(): Promise<string | null> => {
     const aiApi: any = await get(`select * from OpenAPI where IsDefault = 1`, [])
-    console.log(aiApi, "AiApi------------")
     if(!aiApi) {
-      message.warning("请先点击左下角设置或者启用AI模型")
-      showReWrite.value = false;
-      return;
+      throw new Error("请先在右上角的设置中启用一个AI模型")
     }
-    state.model = aiApi?.Model
-    state.baseUrl = aiApi?.BaseUrl
-    state.apiKey = aiApi?.ApiKey
-  }
-
-  const rewriteClick = async() => {
-    showReWrite.value = true
-    await getApiModel();
     const client = new OpenAI({
-      apiKey: state.apiKey,
+      apiKey: aiApi.ApiKey,
       dangerouslyAllowBrowser: true,
-      baseURL: state.baseUrl,
+      baseURL: aiApi.BaseUrl,
     });
-
 
     const content = `${formPrompt.value} \n
                       内容如下：\n
                       ---------------------\n
-                      ${props.selectInput}  \n
+                      ${selectContent.value}  \n
     ------------------------------` 
-    console.log("rewriteClick")
-    const chatCompletion = await client.chat.completions.create({
-      messages: [{ role: 'user', content: content }],
-      model: state.model,
-    });
-    console.log(chatCompletion, "chatCompletion")
-    reWriteContent.value = chatCompletion.choices[0].message.content as string;
-    showReWrite.value = false
+    const controller = new AbortController()
+    abortController = controller
+    try {
+      const chatCompletion = await client.chat.completions.create({
+        messages: [{ role: 'user', content: content }],
+        model: aiApi.Model,
+      }, { signal: controller.signal });
+      return chatCompletion.choices[0].message.content ?? "";
+    } catch (error) {
+      if(controller.signal.aborted) {
+        return null
+      }
+      throw error
+    } finally {
+      abortController = undefined
+    }
   }
 
-  const submitPromptCallback = () => {
-    console.log("submitPromptCallback")
+  const rewriteClick = async() => {
+    if(!selectContent.value.trim()) {
+      message.warning("没有要重写的内容，请先在文章中选中一段文字")
+      return
+    }
+    rewriting.value = true
+    startSeconds()
+    try {
+      const text = engine.value === "codex"
+        ? await generateByCodex("rewrite", formPrompt.value, selectContent.value)
+        : await rewriteByApi()
+      if(text === null) {
+        message.info("已停止重写")
+        return
+      }
+      reWriteContent.value = text
+    } catch (error: any) {
+      console.error("AI重写失败", error)
+      message.error(`AI重写失败：${error?.message ?? error}`, { duration: 8000, closable: true })
+    } finally {
+      stopSeconds()
+      rewriting.value = false
+    }
+  }
+
+  const stopClick = () => {
+    if(engine.value === "codex") {
+      cancelCodex()
+    } else {
+      abortController?.abort()
+    }
   }
 
   const replacePromptCallback = () => {
     emit("update:showAIModal", false);
 
-    (props.target as any).insert((selectedContent: any) => {
-        console.log(selectedContent, "selectedContent")
-        const content =  `${reWriteContent.value}`;
-
-        console.log(content, "content")
-        return {
-          // 要插入的文本
-          targetValue: ` ${content}`,
-          select: true,
-          deviationStart: 0,
-          deviationEnd: 0
-        };
-      })
+    (props.target as any).insert(() => ({
+      // 要插入的文本
+      targetValue: ` ${reWriteContent.value}`,
+      select: true,
+      deviationStart: 0,
+      deviationEnd: 0
+    }))
   }
 
-  const cancelPromptCallback = () => {
-    console.log("cancelPromptCallback")
-    emit("update:showAIModal", false)
+  const closeClick = () => {
+    if(!rewriting.value) {
+      emit("update:showAIModal", false)
+    }
   }
 
-  watchEffect( async() => {
-     if(props.selectInput) {
-      const promptInfo: any = await get(`select prompt from PromptList where code = ?`, props.selectCode)
-      console.log(promptInfo, "promptInfo-AI")
-      formPrompt.value = promptInfo?.Prompt
-      reWriteContent.value = ""
-     }
-  })
+  watch(() => props.showAIModal, async(show) => {
+    if(!show) {
+      return
+    }
+    selectContent.value = props.selectInput ?? ""
+    reWriteContent.value = ""
+    const promptInfo: any = await get(`select Prompt from PromptList where Code = ?`, props.selectCode)
+    formPrompt.value = promptInfo?.Prompt ?? ""
+  }, { immediate: true })
+
+  // 只有使用codex时才检查登录状态
+  watch(() => props.showAIModal && engine.value === "codex", (needCheck) => {
+    if(needCheck) {
+      checkCodex()
+    }
+  }, { immediate: true })
+
+  onBeforeUnmount(() => abortController?.abort())
 
 </script>
+<style scoped>
+.engine,
+.status {
+  display: flex;
+  align-items: center;
+}
+
+.engine {
+  gap: 14px;
+  margin-bottom: 14px;
+}
+
+.status {
+  gap: 6px;
+  color: var(--text-secondary);
+}
+
+.field-label {
+  margin-bottom: 6px;
+  color: var(--text-secondary);
+}
+
+.compare {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 14px;
+  margin-top: 14px;
+}
+
+.actions {
+  display: flex;
+  justify-content: space-between;
+  width: 100%;
+}
+
+.actions-right {
+  display: flex;
+  gap: 8px;
+}
+</style>

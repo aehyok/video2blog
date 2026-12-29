@@ -1,8 +1,7 @@
 ## 前言
 - 本开源项目的想法来自于我自己：[具体的思考过程可点击链接查看](https://mp.weixin.qq.com/s/5o3Oioh6ktX1QOWHVuIqXg)
 - 详细的使用过程和功能介绍可点击链接查看：[视频转图文](https://mp.weixin.qq.com/s/Efg0l25999BysFJU1q98mA)
-- 目前支持 youtube、bilibili、X、toutiao四个平台的视频
-- toutiao下载要设置一个cookie 暂时在代码里写死了
+- 目前支持导入本地视频（mp4、webm、mov、mkv）和字幕文件（srt、vtt、txt）
 ## 可获取第一手的信息资源的地方：微信群
 - 微信公众号：那个曾经的少年回来了
 - 后台回复：video2blog
@@ -13,14 +12,16 @@
 
 视频转图文的思路流程
 ```
-1、输入视频url之后
-2、先通过yt-dlp解析视频url获取视频信息
-3、通过yt-dlp下载视频
-4、如果存在字幕，则直接进行下载
-5、可能是非中文字幕，则需要进行翻译字幕
-6、如果不存在字幕，则通过whisper来生成字幕文件，并翻译为中文
-7、然后通过gemini将字幕转换为文章。并将视频中的图片进行提取，手动插入到文章中
+1、选择本地视频和字幕文件（会自动匹配同名的字幕文件）进行导入
+2、如果没有字幕文件，可以先通过第三方工具（如通义听悟）生成
+3、通过AI将字幕转换为文章，并将视频中的图片进行提取，手动插入到文章中
 ```
+
+## AI生成文章
+- 使用的是本机的 [Codex CLI](https://developers.openai.com/codex/cli)，消耗的是您自己的ChatGPT套餐额度
+- 安装Codex CLI之后，在终端中执行 `codex login` 进行登录
+- 在首页双击视频进入详情页，点击左侧字幕上方的“生成文章”，确认prompt后开始生成
+- 在右侧文章中选中一段文字，点击上方的“AI改写”，可以选择使用Codex订阅，或者右上角设置中的API Key
 
 ## 如何运行
 
@@ -49,9 +50,9 @@ npm run start-win
 npm run start-mac
 ```
 > 主要在于win下命令行中中文乱码，mac下不会出现这个问题，于是使用 chcp 65001 命令来解决这个问题
-> win下注意拷贝单独拷贝大文件：https://drive.google.com/drive/folders/1n4bbRp27sM7g9_D0XrRFqW2OLVNeXONv?usp=sharing 下载文件后，拷贝到command/mac
+> win下注意拷贝单独拷贝大文件：https://drive.google.com/drive/folders/1n4bbRp27sM7g9_D0XrRFqW2OLVNeXONv?usp=sharing 下载文件后，将ffmpeg和RemoveDuplicateImages拷贝到command/win
 
-> mac下注意拷贝单独拷贝大文件：https://drive.google.com/drive/folders/1s8ZYxqaSox-fLHjQQF0tUr7ogMCTM5-S?usp=drive_link 下载文件后，拷贝到command/win
+> mac下注意拷贝单独拷贝大文件：https://drive.google.com/drive/folders/1s8ZYxqaSox-fLHjQQF0tUr7ogMCTM5-S?usp=drive_link 下载文件后，将ffmpeg和RemoveDuplicateImages拷贝到command/mac
 ## 如何编译
 - 通过git仓库打tag标签来触发编译
 github action workflow
@@ -186,9 +187,9 @@ model_size_or_path="指定模型位置"
 ```
   npm i electron-builder
 ```
--  无法打开“yt-dlp”，因为Apple无法检查其是否包含恶意软件。
+-  无法打开“ffmpeg”，因为Apple无法检查其是否包含恶意软件。
    - https://www.jb51.net/os/MAC/881275.html
-   - 系统设置=>隐私与安全性=>往下拉可以看到=>安全性  yt-dlp =>点击允许即可
+   - 系统设置=>隐私与安全性=>往下拉可以看到=>安全性  ffmpeg =>点击允许即可
 
 - 安装poetry 来管理python包
    - https://juejin.cn/post/7337964441613287474?searchId=20240419174927096A3DB84F121D75E79C

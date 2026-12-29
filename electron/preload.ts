@@ -56,8 +56,12 @@ function useLoading() {
   display: flex;
   align-items: center;
   justify-content: center;
-  background: #282c34;
+  background: #1e1e1e;
   z-index: 9;
+}
+@media (prefers-color-scheme: light) {
+  .app-loading-wrap { background: #fff; }
+  .${className} > div { background: #c7c7cc; }
 }
     `
   const oStyle = document.createElement('style')
@@ -86,7 +90,7 @@ const { appendLoading, removeLoading } = useLoading()
 domReady().then(appendLoading)
 
 window.onmessage = ev => {
-  ev.data.payload === 'removeLoading' && removeLoading()
+  ev.data?.payload === 'removeLoading' && removeLoading()
 }
 
 setTimeout(removeLoading, 4999)

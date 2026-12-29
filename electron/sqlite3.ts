@@ -1,5 +1,4 @@
 import { type Database, verbose } from "sqlite3";
-import * as sqlite_vss from "sqlite-vss";
 
 const sqlite = verbose();
 
@@ -15,9 +14,6 @@ export function connect(path: string) {
         reject(err);
       }
     });
-
-    // database.loadExtension(sqlite_vss.getVectorLoadablePath());
-    // database.loadExtension(sqlite_vss.getVssLoadablePath());
   });
 }
 
@@ -31,7 +27,6 @@ export function run(sql: string, params: any) {
   return new Promise((resolve, reject) => {
     database.run(sql, params, (err: any) => {
       if (err === null) {
-        console.log(err, "run-resolve-success-main");
         resolve(err);
       } else {
         console.log(err, "run-reject-error-main");

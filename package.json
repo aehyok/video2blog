@@ -16,43 +16,37 @@
     "build": "vite build --mode production && electron-builder"
   },
   "dependencies": {
+    "sharp": "^0.33.4",
+    "sqlite3": "5.1.6"
+  },
+  "devDependencies": {
     "@imengyu/vue3-context-menu": "^1.4.0",
-    "@lucide/lab": "^0.1.2",
-    "@vicons/ionicons5": "^0.12.0",
-    "cheerio": "^1.0.0-rc.12",
+    "@types/node": "^20.5.7",
+    "@vitejs/plugin-vue": "^4.3.4",
+    "@vueuse/core": "^10.9.0",
+    "axios": "^1.6.8",
     "date-fns": "^2.30.0",
+    "electron": "^30.0.1",
+    "electron-builder": "^24.13.3",
     "electron-log": "^5.2.0",
     "fs-extra": "^11.2.0",
     "lucide-vue-next": "^0.395.0",
     "md-editor-v3": "^4.13.3",
     "naive-ui": "^2.38.1",
     "openai": "^4.56.0",
-    "sharp": "^0.33.4",
-    "sqlite3": "5.1.6",
-    "tinify": "^1.7.1",
-    "uuid": "^9.0.1",
-    "vue": "^3.4.21",
-    "vue-router": "4",
-    "xgplayer": "^3.0.19"
-  },
-  "devDependencies": {
-    "@types/node": "^20.5.7",
-    "@vitejs/plugin-vue": "^4.3.4",
-    "@vueuse/core": "^10.9.0",
-    "axios": "^1.6.8",
-    "electron": "^30.0.1",
-    "electron-builder": "^24.13.3",
-    "lodash": "^4.17.21",
     "typescript": "^5.2.2",
     "vite": "^4.4.9",
     "vite-plugin-electron": "^0.14.0",
-    "vite-plugin-electron-renderer": "^0.14.5"
+    "vite-plugin-electron-renderer": "^0.14.5",
+    "vue": "^3.4.21",
+    "vue-router": "4",
+    "xgplayer": "^3.0.19"
   },
   "overrides": {
     "node-gyp": "^10.0.1"
   },
   "engines": {
-    "node": "20.11.0",
-    "npm": "10.2.4"
+    "node": ">=20.11.0",
+    "npm": ">=10.2.4"
   }
 }

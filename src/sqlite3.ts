@@ -27,7 +27,6 @@ export function run(sql: string, params: any) {
   return new Promise((resolve, reject) => {
     database.run(sql, params, (err: any, data: any) => {
       if (err === null) {
-        console.log(err, "run-resolve-redner");
         resolve(data);
       } else {
         console.log(err, "run-reject-redner");

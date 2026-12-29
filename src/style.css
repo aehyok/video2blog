@@ -1,79 +1,141 @@
 :root {
-  font-family: Inter, system-ui, Avenir, Helvetica, Arial, sans-serif;
+  /* 默认为黑夜，参考macOS深色外观：侧边栏、内容区、控件分为三个层次，只有一个强调色 */
+  --window-bg: #1e1e1e;
+  --sidebar-bg: #272729;
+  --control-bg: rgba(255, 255, 255, 0.08);
+  --hover-bg: rgba(255, 255, 255, 0.06);
+  --selected-bg: rgba(255, 255, 255, 0.13);
+  --group-bg: rgba(255, 255, 255, 0.05);
+  --cover-bg: #2c2c2e;
+  --player-bg: #141414;
+  --separator: rgba(255, 255, 255, 0.1);
+  --text: rgba(255, 255, 255, 0.88);
+  --text-secondary: rgba(255, 255, 255, 0.58);
+  --text-tertiary: rgba(255, 255, 255, 0.45);
+  --accent: #0a84ff;
+  --accent-soft: rgba(10, 132, 255, 0.24);
+  --green: #30d158;
+  --orange: #ff9f0a;
+  --red: #ff453a;
+  /* 标题栏和工具栏合为一条 */
+  --bar-height: 52px;
+  /* 为macOS左上角的窗口按钮预留的宽度，其他系统使用自带的标题栏 */
+  --traffic-width: 0px;
+
+  font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Segoe UI", "Microsoft YaHei", sans-serif;
+  font-size: 13px;
   line-height: 1.5;
-  font-weight: 400;
-
-  color-scheme: light dark;
-  color: rgba(255, 255, 255, 0.87);
-  background-color: #242424;
-
-  font-synthesis: none;
-  text-rendering: optimizeLegibility;
+  color-scheme: dark;
+  color: var(--text);
+  background-color: var(--window-bg);
   -webkit-font-smoothing: antialiased;
-  -moz-osx-font-smoothing: grayscale;
-  -webkit-text-size-adjust: 100%;
 }
 
-a {
-  font-weight: 500;
-  color: #646cff;
-  text-decoration: inherit;
-}
-a:hover {
-  color: #535bf2;
+:root.mac {
+  --traffic-width: 78px;
 }
 
 body {
   margin: 0;
-  /* display: flex; */
-  min-width: 320px;
   min-height: 100vh;
 }
 
-h1 {
-  font-size: 3.2em;
-  line-height: 1.1;
-}
-
-button {
-  border-radius: 8px;
-  border: 1px solid transparent;
-  padding: 0.6em 1.2em;
-  font-size: 1em;
-  font-weight: 500;
-  font-family: inherit;
-  background-color: #1a1a1a;
-  cursor: pointer;
-  transition: border-color 0.25s;
-}
-button:hover {
-  border-color: #646cff;
-}
-button:focus,
-button:focus-visible {
-  outline: 4px auto -webkit-focus-ring-color;
-}
-
-.card {
-  padding: 2em;
-}
-
-/* #app {
-  max-width: 1280px;
-  margin: 0 auto;
-  padding: 2rem;
-  text-align: center;
-} */
-
+/* 白天，参考macOS浅色外观 */
 @media (prefers-color-scheme: light) {
   :root {
-    color: #213547;
-    background-color: #ffffff;
+    --window-bg: #ffffff;
+    --sidebar-bg: #f3f3f5;
+    --control-bg: rgba(0, 0, 0, 0.06);
+    --hover-bg: rgba(0, 0, 0, 0.04);
+    --selected-bg: rgba(0, 0, 0, 0.09);
+    --group-bg: rgba(0, 0, 0, 0.035);
+    --cover-bg: #ebebed;
+    --player-bg: #ebebed;
+    --separator: rgba(0, 0, 0, 0.11);
+    --text: rgba(0, 0, 0, 0.86);
+    --text-secondary: rgba(0, 0, 0, 0.6);
+    --text-tertiary: rgba(0, 0, 0, 0.55);
+    --accent: #0071e3;
+    --accent-soft: rgba(0, 113, 227, 0.14);
+    --green: #28a745;
+    --orange: #f08c00;
+    --red: #e0342b;
+    color-scheme: light;
   }
-  a:hover {
-    color: #747bff;
-  }
-  button {
-    background-color: #f9f9f9;
-  }
+}
+
+/* 可以拖动窗口的工具栏，其中的控件仍然可以点击 */
+.window-bar {
+  height: var(--bar-height);
+  flex-shrink: 0;
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 16px;
+  user-select: none;
+  -webkit-app-region: drag;
+}
+
+.window-bar > * {
+  -webkit-app-region: no-drag;
+}
+
+.window-bar > .bar-space {
+  flex: 1;
+  align-self: stretch;
+  -webkit-app-region: drag;
+}
+
+/* 拖动区域会拦截点击，弹窗打开时需要取消，否则弹窗的上边缘无法点击 */
+body:has(.n-modal-container) .window-bar,
+body:has(.n-modal-container) .window-bar > .bar-space {
+  -webkit-app-region: no-drag;
+}
+
+/* 工具栏中的图标按钮 */
+.icon-button {
+  width: 30px;
+  height: 28px;
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border: none;
+  border-radius: 6px;
+  color: var(--text-secondary);
+  background: transparent;
+  cursor: default;
+}
+
+.icon-button:hover {
+  color: var(--text);
+  background: var(--control-bg);
+}
+
+.icon-button.active {
+  color: var(--accent);
+}
+
+.icon-button:focus-visible {
+  outline: 2px solid var(--accent);
+}
+
+/* 状态圆点 */
+.dot {
+  width: 7px;
+  height: 7px;
+  flex-shrink: 0;
+  display: inline-block;
+  border-radius: 50%;
+  background: var(--text-tertiary);
+}
+
+.dot.success {
+  background: var(--green);
+}
+
+.dot.warning {
+  background: var(--orange);
 }
